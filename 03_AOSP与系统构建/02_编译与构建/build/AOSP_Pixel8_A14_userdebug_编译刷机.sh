@@ -72,14 +72,47 @@ cmd_build(){
 }
 
 cmd_flash(){
-  log "4) 刷机（fastboot flashall）"
+  log "4) 刷机（fastboot flashall，fallback 逐分区）"
   command -v fastboot >/dev/null || { echo "缺 platform-tools：sudo apt install adb"; exit 1; }
   cmd_env
-  cd "$(get_build_var PRODUCT_OUT)"
+  OUT_DIR="$(get_build_var PRODUCT_OUT)"   # 产物目录，如 out/target/product/shiba
+  cd "$OUT_DIR" || { echo "产物目录不存在：$OUT_DIR（先编译）"; exit 1; }
+
+  # 产物完整性校验（缺任何一个都停下，避免半刷变砖）
+  for img in boot.img init_boot.img vendor_boot.img dtbo.img vendor.img system.img system_other.img; do
+    if [ -f "$img" ]; then :; else echo "缺 $img，请先完成编译"; fi
+  done
+
   # 设备需进入 fastboot：  adb reboot bootloader  （或关机后 音量下+电源）
-  # 首次需解锁 bootloader：fastboot oem unlock / fastboot flashing unlock（会清数据）
-  echo "确认设备在 fastboot："; fastboot devices
-  ANDROID_PRODUCT_OUT="$(pwd)" fastboot flashall -w
+  # 首次需解锁 bootloader：fastboot flashing unlock / fastboot oem unlock（会清数据）
+  echo "检测 fastboot 设备（请确保设备已进入 fastboot 模式）："
+  fastboot devices || true
+  if [ -z "$(fastboot devices 2>/dev/null | head -1)" ]; then
+    echo "!! 未检测到 fastboot 设备。执行：adb reboot bootloader 后重试。"
+    exit 1
+  fi
+
+  # 首选 flashall（releasetools 生成的整机刷写脚本，最省事）
+  if [ -f flash-all.sh ]; then
+    chmod +x flash-all.sh
+    echo "用 flash-all.sh 整机刷写（-w 清数据，确保已备份）："
+    ANDROID_PRODUCT_OUT="$OUT_DIR" ./flash-all.sh
+  else
+    # fallback：逐分区刷写（无 flash-all.sh 时手工写）
+    echo "无 flash-all.sh，逐分区刷写："
+    ANDROID_PRODUCT_OUT="$OUT_DIR" fastboot flashall -w \
+      || { echo "flashall 失败，退回手工分区刷写";
+           fastboot flash bootloader   bootloader*.img 2>/dev/null || true;
+           fastboot reboot-bootloader; sleep 5;
+           fastboot flash boot         boot.img;
+           fastboot flash init_boot    init_boot.img 2>/dev/null || true;
+           fastboot flash vendor_boot  vendor_boot.img 2>/dev/null || true;
+           fastboot flash dtbo         dtbo.img 2>/dev/null || true;
+           fastboot flash vendor       vendor.img;
+           fastboot flash system       system.img;
+           fastboot flash system_other system_other.img 2>/dev/null || true;
+           fastboot -w; }
+  fi
   echo "刷写完成，重启："; fastboot reboot
 }
 

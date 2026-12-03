@@ -79,8 +79,21 @@ ANDROID_PRODUCT_OUT=$(pwd) fastboot flashall -w   # -w 清 userdata（等价 fas
 fastboot reboot
 ```
 - `flashall` 脚本在 build 环境里由 `releasetools` 生成；**先 `lunch` 再 `cd $(get_build_var PRODUCT_OUT)`** 再跑。
-- 非 GMS / 非 Pixel 设备没有 `flashall`，改用 `fastboot flash <partition> <img>` 逐分区写。
-- **刷机前务必备份数据**，`flashall -w` 会清空。
+- **A14+ Pixel 有 `init_boot.img`（GKI 内核 + init 分段）**，刷写时别漏掉它，否则开机后可能停在动画/进不了系统；`flash-all.sh` 已含该分区。
+- 无 `flash-all.sh` 时逐分区刷写（`flashall -w` 失败也走这条）：
+  ```bash
+  fastboot flash bootloader bootloader*.img
+  fastboot reboot-bootloader
+  fastboot flash boot         boot.img
+  fastboot flash init_boot    init_boot.img
+  fastboot flash vendor_boot  vendor_boot.img
+  fastboot flash dtbo         dtbo.img
+  fastboot flash vendor       vendor.img
+  fastboot flash system       system.img
+  fastboot flash system_other system_other.img
+  fastboot -w
+  ```
+- **刷机前务必备份数据**，`flashall -w` / `fastboot -w` 都会清空 userdata。
 
 ## 6. 验证
 ```bash
