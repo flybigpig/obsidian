@@ -86,12 +86,14 @@ private WindowManagerService(Context context, InputManagerService inputManager, 
     mWindowPlacerLocked = new WindowSurfacePlacer(this);
                                                // performSurfacePlacement 的执行者（批量布局+提交）
     mInputManager = inputManager;              // IMS 引用：焦点/InputWindowHandle 的推送目标（§7）
+    mAtmService = atm;                         // ATM 引用：WMS 持有 ActivityTaskManagerService
+                                               // （构造入参 atm 存进 mAtmService 字段）
     ...
     Watchdog.getInstance().addMonitor(this);   // 主线程卡死超时 → dump 窗口树，喂给 Watchdog
 }
 ```
 
-- 住在 **system_server**，与 ATM（ActivityTaskManagerService，11 拆出）互相持引用联动（Activity 启动/转屏/背靠背过渡由 ATM 发起、WMS 执行）
+- 住在 **system_server**，与 ATM（ActivityTaskManagerService，11 拆出）互相持引用联动：`WMS.mAtmService = atm`，反向在 SystemServer 里 `atm.setWindowManager(wm)` 设置 ATMS 的 WMS 引用——Activity 启动/转屏/背靠背过渡由 ATM 发起、WMS 执行，二者经此互链联动
 - **mGlobalLock（WM_LOCK）**：整个窗口树的全局单锁。所有 `*Locked()` 后缀方法约定"已持此锁"
 
 ```java
