@@ -1,0 +1,4 @@
+service vendor_jelly_hello_aidl_service /vendor/bin/hw/jelly.hardware.hello_aidl-service
+    class hal
+    user system
+    group system

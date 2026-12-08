@@ -1,0 +1,41 @@
+// AIDL HAL 服务的实现
+// 源码树位置：vendor/jelly/hardware/interfaces/hello_aidl/default/Android.bp
+
+// ① 实现库（可选拆分，便于 host 单测）
+cc_library_shared {
+    name: "jelly.hardware.hello_aidl-impl",
+    vendor: true,
+    relative_install_path: "hw",
+    cpp_std: "c++17",
+    srcs: ["Hello.cpp"],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+    header_libs: [
+        "jelly.hardware.hello_aidl-cpp_headers",
+    ],
+}
+
+// ② 服务可执行文件
+cc_binary {
+    name: "jelly.hardware.hello_aidl-service",
+    vendor: true,
+    relative_install_path: "hw",
+    cpp_std: "c++17",
+    init_rc: ["jelly.hardware.hello_aidl-service.rc"],
+    vintf_fragments: ["jelly.hardware.hello_aidl-service.xml"],
+    srcs: [
+        "service.cpp",
+        "Hello.cpp",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+    header_libs: [
+        "jelly.hardware.hello_aidl-cpp_headers",
+    ],
+}

@@ -1,0 +1,13 @@
+/*
+ * vndservicemanager 服务注册标签的上下文文件
+ *
+ * AIDL HAL 服务注册到 vndservicemanager 时，服务名要与这个上下文匹配，
+ * 服务才会被赋予 hello_aidl_vndservice 类型，客户端才能 find。
+ *
+ * 服务名格式（Android 11+ AIDL）：
+ *   <包名>.<接口名>/<实例名>
+ * 注意与 HIDL（<包名>@<版本>::<接口>）完全不同。
+ *
+ * 若服务不是用默认实例名 "default"，则按实际实例名写多条。
+ */
+jelly.hardware.hello_aidl.IHello/default    u:object_r:hello_aidl_vndservice:s0

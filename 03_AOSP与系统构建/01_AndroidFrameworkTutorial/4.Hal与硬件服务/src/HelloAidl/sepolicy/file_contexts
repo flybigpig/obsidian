@@ -1,0 +1,11 @@
+# 文件上下文：给 /dev/hello 设备节点打标签
+# AIDL HAL 服务要访问的驱动设备，必须有专属标签，否则默认是 device_t，
+# 服务域（默认 vendor 域 / 自定义 hello_aidl 域）都没权限读写，产生 AVC 拒绝。
+/dev/hello                      u:object_r:hello_aidl_dev_t:s0
+
+# 服务可执行文件标签（init 拉起时需要 exec 类型）
+# 若用 hello_aidl_exec 做 type_transition，客户端通过该文件自动进入 hello_aidl 域
+/vendor/bin/hw/jelly\.hardware\.hello_aidl-service    u:object_r:hello_aidl_exec:s0
+
+# 客户端测试程序
+/vendor/bin/hello_aidl_test     u:object_r:hello_aidl_test_exec:s0

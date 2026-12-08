@@ -1,0 +1,7 @@
+/*
+ * /dev/hello 设备节点的 SELinux 类型声明
+ *
+ * dev_type 是 AOSP 预定义的设备节点类型属性，打了 dev_type 属性的类型
+ * 会自动继承设备的通用放行规则（allow * dev_type:chr_file rw... 见 vndservice）。
+ */
+type hello_aidl_dev_t, dev_type;

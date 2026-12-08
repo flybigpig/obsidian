@@ -1,0 +1,24 @@
+/*
+ * AIDL HAL 客户端测试程序的 SELinux 域
+ *
+ * 客户端要做的：
+ *   1. 通过 vndbinder find 到服务（需要 vndservicemanager 的 find 权限）
+ *   2. 与服务的 binder 通信
+ *
+ * 注意：客户端一般由 shell / adb 拉起，用 domain_auto_trans(shell, ...)，
+ *       让它从 shell 域自动切换到 hello_aidl_test 域。
+ */
+type hello_aidl_test, domain;
+type hello_aidl_test_exec, exec_type, vendor_file_type, file_type;
+
+/* 从 shell 域进入测试域 */
+domain_auto_trans(shell, hello_aidl_test_exec, hello_aidl_test);
+
+/* AIDL 走 vndbinder */
+vndbinder_use(hello_aidl_test);
+
+/* 允许客户端 find 服务的 vndservice */
+allow hello_aidl_test hello_aidl_vndservice:vndservice_manager find;
+
+/* 允许客户端访问驱动节点（与服务的权限对齐） */
+allow hello_aidl_test hello_aidl_dev_t:chr_file rw_file_perms;

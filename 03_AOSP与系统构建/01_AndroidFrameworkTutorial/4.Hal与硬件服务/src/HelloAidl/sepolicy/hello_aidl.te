@@ -1,0 +1,26 @@
+/*
+ * AIDL HAL 的 SELinux 策略 —— 服务域
+ *
+ * 与 HIDL 例子的区别（核心）：
+ *
+ *   AIDL HAL 服务进程走 vndbinder（vendor binder），在 vndservicemanager 注册，
+ *   而 HIDL 走 hwbinder，在 hwservicemanager 注册。
+ *   因此：
+ *     - 用 vndbinder_use() 而不是 hwbinder_use()
+ *     - 用 vndservice 类型 + vndservice_contexts，而不是 hwservice
+ *
+ * 本文件只定义"服务域"，vndservice 类型声明放 vndservice.te。
+ */
+
+/* ====================================================================
+ * 服务自身的 SELinux 域
+ * 服务由 init.rc 拉起（user system group system），给它独立 domain：hello_aidl
+ * ==================================================================== */
+type hello_aidl, domain;
+
+/* AIDL HAL 走 vndbinder，需要能使用 vndbinder 通信与注册 */
+vndbinder_use(hello_aidl);
+
+/* 允许服务进程读写 /dev/hello 字符设备节点
+ * （节点类型 hello_aidl_dev_t 在 device.te 声明、file_contexts 打标签） */
+allow hello_aidl hello_aidl_dev_t:chr_file rw_file_perms;

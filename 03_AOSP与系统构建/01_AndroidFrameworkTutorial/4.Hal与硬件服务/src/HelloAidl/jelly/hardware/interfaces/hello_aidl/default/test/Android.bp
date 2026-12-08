@@ -1,0 +1,17 @@
+// AIDL HAL 客户端测试程序
+// 源码树位置：vendor/jelly/hardware/interfaces/hello_aidl/default/test/Android.bp
+
+cc_binary {
+    name: "hello_aidl_test",
+    vendor: true,
+    cpp_std: "c++17",
+    srcs: ["hello_aidl_test.cpp"],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+    header_libs: [
+        "jelly.hardware.hello_aidl-cpp_headers",
+    ],
+}

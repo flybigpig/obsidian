@@ -1,0 +1,12 @@
+<manifest version="1.0" type="device">
+  <!--
+    AIDL HAL 的 VINTF 声明。
+    注意：format="aidl"，version 写接口的 int 版本号（1），
+    interface name 写 <包名>.<接口名>，instance 写默认实例名。
+  -->
+  <hal format="aidl">
+    <name>jelly.hardware.hello_aidl</name>
+    <version>1</version>
+    <fqname>IHello/default</fqname>
+  </hal>
+</manifest>

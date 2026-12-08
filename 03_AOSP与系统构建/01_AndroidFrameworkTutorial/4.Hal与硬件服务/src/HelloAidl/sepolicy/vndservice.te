@@ -1,0 +1,12 @@
+/*
+ * vndservicemanager 服务注册标签
+ *
+ * AIDL HAL 服务在 vndservicemanager（vendor servicemanager）注册时，
+ * 需要给注册的服务名一个 vndservicemanager_service_type 类型。
+ * 客户端（test）find 这个服务时，需要 allow ... vndservice_manager find。
+ *
+ * 服务名规范（Android 11+）：
+ *   <包名>.<接口名>/<实例名>
+ * 例：jelly.hardware.hello_aidl.IHello/default
+ */
+type hello_aidl_vndservice, vndservicemanager_service_type;

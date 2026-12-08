@@ -1,0 +1,33 @@
+// AIDL HAL 的包根声明。
+// 对应源码树位置：vendor/jelly/hardware/interfaces/Android.bp
+soong_namespace {
+}
+
+aidl_interface {
+    name: "jelly.hardware.hello_aidl",
+    vendor: true,
+    srcs: [
+        "jelly/hardware/hello_aidl/*.aidl",
+    ],
+    stability: "vintf",
+    backend: {
+        cpp: {
+            enabled: true,
+        },
+        java: {
+            enabled: false,
+        },
+        ndk: {
+            enabled: false,
+        },
+        rust: {
+            enabled: false,
+        },
+    },
+    versions_with_info: [
+        {
+            version: "1",
+            imports: [],
+        },
+    ],
+}
