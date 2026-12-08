@@ -236,6 +236,6 @@ adb shell dmesg | grep avc
 ## 五、与本库其他笔记的衔接
 
 - 机制上游：`01_启动流程/init/`（init 各阶段，SELinux 在 first/second stage 之间）。
-- 框架侧：`01_AndroidFramework/改 Framework 实践（入门总览）.md`、`改 Framework 实践（进阶篇）.md`（Binder 服务主线里新增服务的 SELinux 配套）。
+- 框架侧：`../../07_框架基础/改 Framework 实践.md`、`../../07_框架基础/改 Framework 实践（进阶篇）.md`（Binder 服务主线里新增服务的 SELinux 配套）。
 - 属性服务：`Android10 Framework—Init进程-7.服务端属性安全上下文序列化...掘金.md`。
 - 调试：`adb shell dmesg`/`logcat -b events` 与库内 dumpsys/systrace 系列配合。
