@@ -1,54 +1,59 @@
-下面是"在 Android framework 中添加系统服务"的完整实例,采用 AOSP 14 的 **HIDL/AIDL + 系统服务注册** 模式,包含 native + Java 两侧代码,可以直接照着改。
+> **结论前置**：本文给出 Android Framework 添加系统服务的**唯一推荐路线**——纯 AIDL Java 服务（framework AIDL + Manager + services.jar Stub + SystemServer 注册 + SELinux 三件套）。旧版本草案中的 `SystemServer.smali 补丁`、`core/java/android/server/custom/` 下的 Stub、`HIDL + native` 混写、以及"改 Android.bp 导出 AIDL"均为错误，已全部修正。
+>
+> **版本基线**：AOSP 14 整树（`frameworks/base/services/core/java/...`）；本机 AOSP15/17 单仓实测路径剥离了 core 层（`services/java/...`），机制一致，按实际树调整前缀。
 
 # Android Framework 添加系统服务完整实例
 
-下面以添加一个名为 **"MyCustomService"**(能力:读/写一个 string 状态,提供 binder 调用)的系统服务为例,演示完整链路。
+以添加 `MyCustomService`（读写 string 状态，提供 Binder 调用）为例，演示完整链路。
+
+## 0. 先选路线
+
+| 路线 | 适用场景 | 本文是否采用 |
+|---|---|---|
+| **A. 纯 AIDL Java 服务** | 逻辑在 Java 层，无 HAL/驱动依赖 | ✅ 采用 |
+| B. AIDL HAL（`hardware/interfaces/.../aidl/` + `aidl_interface` + rc + VINTF） | vendor 实现、独立进程、跨版本稳定接口 | ❌ 另一套架构 |
+| C. HIDL + native | 老项目兼容（Android 8–12 时代） | ❌ 不与 A 混用 |
+| D. 反编译 smali 补丁 | 只有固件、无源码 | ❌ 与源码编译互斥 |
 
 ## 1. 服务整体架构
 
-```
+```mermaid
 flowchart TB
-    App["App 客户端<br/>通过 ServiceManager.getService] --> SM
-    SM["ServiceManager<br/>(system_server 持有)"] --> SVC["MyCustomService<br/>(system_server 进程)"]
-    SVC --> Native["native 实现<br/>frameworks/native/.../MyCustomService.cpp"]
-    SVC --> HIDL["HIDL/AIDL 接口<br/>IMyCustomService.aidl"]
+    App["App 客户端<br/>getSystemService(Context.MY_CUSTOM_SERVICE)"] --> SSR["SystemServiceRegistry<br/>CachedServiceFetcher"]
+    SSR --> SM["ServiceManager<br/>getService('custom')"]
+    SM --> SVC["MyCustomService extends Stub<br/>system_server 进程 / services.jar"]
+    SVC -.可选 JNI.-> Native["native 实现<br/>core/jni/... (非 HIDL)"]
 ```
 
-两种实现方式:
+关键点：`com.android.server.SystemServer` 由 `systemServerClasspath` 指定的 PathClassLoader 加载（AOSP15 实测 `ZygoteInit.java:632/671/738/442/509/513/488` → `SystemServer.java:660 main`），指向 **services.jar**，不是 framework.jar。因此 Stub 实现必须放 services.jar 侧。
 
-| 方式 | 适用 | 推荐度 |
-|---|---|---|
-| **A. 纯 AIDL/Java 服务**(全 Java) | 简单逻辑,无 native 依赖 | ★★★★★ (AOSP 14 主推) |
-| **B. HIDL + native + Java** | 涉及 HAL/驱动/性能敏感 | ★★★★ (兼容老项目) |
-| **C. 纯 native Service + JNI** | 需要挂到 ServiceManager 的 C/S | ★★★ |
-
-下面给 **A + B 混合的最小可用版**(AIDL 定义接口,Java 注册到 system_server,带可选 native 桩)。
-
-## 2. 目录结构
+## 2. 目录结构（修复后）
 
 ```
 frameworks/base/
 ├── core/
-│   ├── java/android/custom/
-│   │   ├── IMyCustomService.aidl         # AIDL 接口
-│   │   └── MyCustomManager.java          # 客户端 Manager
-│   └── java/android/server/custom/
-│       ├── MyCustomService.java          # 服务端 Stub
-│       └── SystemServer.smali 补丁?       # 注册入口
+│   ├── java/android/custom/                    [新增]
+│   │   ├── IMyCustomService.aidl               # AIDL 接口
+│   │   └── MyCustomManager.java                # 客户端 Manager
+│   ├── java/android/content/Context.java       [改] + MY_CUSTOM_SERVICE 常量
+│   └── java/android/app/SystemServiceRegistry.java [改] + registerService()
 │
-├── services/
-│   ├── core/
-│   │   └── java/com/android/server/
-│   │       ├── SystemServer.java         # 改:启动服务
-│   │       └── custom/
-│   │           ├── CustomService.java    # 服务本体(若走 HIDL)
-│   │           └── CustomServiceNative.cpp # native 部分
-│   └── Android.bp                        # 改:把 .aidl 加入编译
+├── services/core/java/com/android/server/
+│   ├── SystemServer.java                       [改] + startCustomService()
+│   └── custom/MyCustomService.java             [新增] Stub 实现
 │
-└── Android.bp                            # 改:导出 .aidl 到 SDK
+├── Android.bp                                  [不改]
+└── services/core/Android.bp                    [不改]
+
+system/sepolicy/                                [新增]
+├── private/service_contexts
+├── public/service.te
+└── private/system_server.te
 ```
 
-> 推荐放在 `frameworks/base/services/` 之外再开一层 `vendor/<vendor>/services/` 或 `frameworks/extras/`,与 AOSP 主仓解耦,**不污染主仓**。下面示例按"放进 `frameworks/base/`"写。
+**两个 Android.bp 都不用改**（实测）：
+- 根 `Android.bp:185-188`：`framework` 模块 `aidl.export_include_dirs` 含 `core/java`，该目录下 AIDL 自动发现并编译。
+- `services/core/Android.bp:21-24`：`services.core-sources` 为 `srcs: ["java/**/*.java"]`，新服务 Java 文件自动收编。
 
 ## 3. 定义 AIDL 接口
 
@@ -59,37 +64,23 @@ package android.custom;
 
 /** {@hide} */
 interface IMyCustomService {
-
-    /** 写一个 key/value,内部存到 native */
+    /** 写一个 key/value */
     int setValue(String key, String value);
-
-    /** 读一个 key,不存在返回 null */
+    /** 读一个 key，不存在返回 null */
     String getValue(String key);
-
     /** 列出所有 key */
     String[] listKeys();
 }
 ```
 
-把它加进 `core` 的 `Android.bp`,让 SDK 编译时导出:
+`IMyCustomService.Stub`（服务端）与 `Proxy`（客户端）由 AIDL 编译器自动生成，不要手写。
 
-```diff
-// frameworks/base/core/Android.bp
-filegroup {
-    name: "framework-aidl",
-    srcs: [
-+       "java/android/custom/IMyCustomService.aidl",
-    ],
-    ...
-}
-```
+## 4. 服务端 Stub 实现
 
-## 4. 服务端实现(Java 端 Stub)
-
-**`frameworks/base/core/java/android/server/custom/MyCustomService.java`**
+**`frameworks/base/services/core/java/com/android/server/custom/MyCustomService.java`**
 
 ```java
-package android.server.custom;
+package com.android.server.custom;
 
 import android.custom.IMyCustomService;
 import android.os.RemoteException;
@@ -99,10 +90,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 /** {@hide} */
-public class MyCustomService extends IMyCustomService.Stub {
-
+public final class MyCustomService extends IMyCustomService.Stub {
     private static final String TAG = "MyCustomService";
-
     private final Map<String, String> mStore = new HashMap<>();
 
     public MyCustomService() {
@@ -113,7 +102,6 @@ public class MyCustomService extends IMyCustomService.Stub {
     public int setValue(String key, String value) throws RemoteException {
         if (key == null) return -1;
         mStore.put(key, value);
-        Log.d(TAG, "setValue " + key + "=" + value);
         return 0;
     }
 
@@ -129,163 +117,126 @@ public class MyCustomService extends IMyCustomService.Stub {
 }
 ```
 
-> `IMyCustomService.Stub` 会在 `aidl` 编译时**自动生成**(`out/.../aidl/android/custom/IMyCustomService.java`),不要自己手写。
+> 若服务要限制调用方，在 `onTransact()` 或业务方法内 `enforceCallingOrSelfPermission()`；不要依赖 `ServiceManager.addService` 本身做权限控制。
 
 ## 5. 注册到 system_server
 
-**修改 `frameworks/base/services/core/java/com/android/server/SystemServer.java`**
+### 5.1 Context 常量
+
+**`frameworks/base/core/java/android/content/Context.java`**
 
 ```java
-import android.server.custom.MyCustomService;
+public static final String MY_CUSTOM_SERVICE = "custom";
+```
+
+### 5.2 SystemServer 启动
+
+**`frameworks/base/services/core/java/com/android/server/SystemServer.java`** — 在 `startOtherServices()` 内：
+
+```java
+import android.content.Context;
+import android.os.ServiceManager;
+import com.android.server.custom.MyCustomService;
+
+private void startCustomService() {
+    try {
+        ServiceManager.addService(Context.MY_CUSTOM_SERVICE,
+                new MyCustomService(mSystemContext));
+    } catch (Throwable e) {
+        reportWtf("starting MyCustomService", e);
+    }
+}
+```
+
+并在 `startOtherServices()` 主体中调用 `startCustomService();`。若服务依赖 AMS/PMS，注意 `startBootstrapServices()`（AOSP15 实测 1064 行）与 `startOtherServices()`（1440 行）的启动顺序。
+
+### 5.3 SystemServiceRegistry 客户端入口
+
+**`frameworks/base/core/java/android/app/SystemServiceRegistry.java`** — 在 `static { ... }` 块内追加：
+
+```java
+import android.custom.MyCustomManager;
 import android.os.ServiceManager;
 
-public final class SystemServer {
-
-    private void startOtherServices() {
-        try {
-            // 1. 实例化
-            MyCustomService svc = new MyCustomService();
-
-            // 2. 注册到 ServiceManager
-            ServiceManager.addService("custom", svc);
-            // (在 Android 14+ 也可走 SystemServiceRegistry 模式,见下文)
-            Log.i("SystemServer", "MyCustomService registered");
-        } catch (Throwable e) {
-            reportWtf("starting MyCustomService", e);
+registerService(Context.MY_CUSTOM_SERVICE, MyCustomManager.class,
+    new CachedServiceFetcher<MyCustomManager>() {
+        @Override
+        public MyCustomManager createService(ContextImpl ctx) {
+            IBinder b = ServiceManager.getService(Context.MY_CUSTOM_SERVICE);
+            return new MyCustomManager(IMyCustomService.Stub.asInterface(b));
         }
-    }
-}
+    });
 ```
 
-### 5.1 Android 12+ 推荐:`SystemServiceRegistry` 模式(可选升级)
+> 注意签名是 `createService(ContextImpl ctx)`，不是 `createService(int impl)`；注册的是 Manager 类，不是 AIDL 接口类。
 
-更"现代化"的写法,在 `frameworks/base/core/java/android/app/SystemServiceRegistry.java` 末尾追加:
-
-```java
-import android.custom.IMyCustomService;
-import android.os.ServiceManager;
-import android.os.ServiceManager.ServiceNotFoundException;
-import android.server.custom.MyCustomService;
-
-final class SystemServiceRegistry {
-
-    // ... 已有 static 块 ...
-
-    static {
-        // 选一个不冲突的标识
-        registerService("custom", IMyCustomService.class,
-            new CachedServiceFetcher<IMyCustomService>() {
-                @Override
-                public IMyCustomService createService(int impl) {
-                    final IBinder b = ServiceManager.getService("custom");
-                    return IMyCustomService.Stub.asInterface(b);
-                }
-            });
-    }
-}
-```
-
-应用层访问入口 `MyCustomManager`:
+### 5.4 客户端 Manager
 
 **`frameworks/base/core/java/android/custom/MyCustomManager.java`**
 
 ```java
 package android.custom;
 
-import android.content.Context;
-import android.os.IBinder;
 import android.os.RemoteException;
-import android.os.ServiceManager;
 import android.util.Log;
 
 /** {@hide} */
-public class MyCustomManager {
+public final class MyCustomManager {
     private static final String TAG = "MyCustomManager";
     private final IMyCustomService mService;
 
-    public MyCustomManager(Context ctx) {
-        IBinder b = ServiceManager.getService("custom");
-        mService = IMyCustomService.Stub.asInterface(b);
-        if (mService == null) {
-            throw new IllegalStateException("MyCustomService not registered");
-        }
+    public MyCustomManager(IMyCustomService service) {
+        mService = service;
     }
 
     public int setValue(String k, String v) {
-        try {
-            return mService.setValue(k, v);
-        } catch (RemoteException e) {
-            Log.e(TAG, "setValue failed", e);
-            return -1;
-        }
+        try { return mService.setValue(k, v); }
+        catch (RemoteException e) { Log.e(TAG, "setValue failed", e); return -1; }
     }
 
     public String getValue(String k) {
         try { return mService.getValue(k); }
-        catch (RemoteException e) { return null; }
+        catch (RemoteException e) { Log.e(TAG, "getValue failed", e); return null; }
+    }
+
+    public String[] listKeys() {
+        try { return mService.listKeys(); }
+        catch (RemoteException e) { Log.e(TAG, "listKeys failed", e); return null; }
     }
 }
 ```
 
-注册到 `Context`:
+## 6. SELinux 策略（必加，否则服务注册/查询失败）
 
-**`frameworks/base/core/java/android/app/SystemServiceRegistry.java`**(上面那段里多一步)
+| 文件 | 内容 |
+|---|---|
+| `system/sepolicy/private/service_contexts` | `custom u:object_r:custom_service:s0` |
+| `system/sepolicy/public/service.te` | `type custom_service, service_manager_type;` |
+| `system/sepolicy/private/system_server.te` | `allow system_server custom_service:service_manager add;`（多数平台由通用宏覆盖，实测确认） |
+| 客户端 domain `.te` | `allow <client_domain> custom_service:service_manager find;` + `binder_call` 规则 |
 
-```java
-registerService(Context.CUSTOM_SERVICE, MyCustomManager.class,
-    new CachedServiceFetcher<MyCustomManager>() {
-        @Override
-        public MyCustomManager createService(int impl) {
-            return new MyCustomManager(null);
-        }
-    });
-```
+> 旧笔记写的 `system/sepolicy/service.te` / `service_contexts` 是扁平路径，Android 8+ 真实布局在 `private/` 与 `public/` 下。漏配的典型症状：`getService("custom")` 返回 null，logcat 出现 `avc: denied { find } for service=custom`。
 
-**`frameworks/base/core/java/android/content/Context.java`**(字符串常量)
+## 7. 客户端调用与验证
 
 ```java
-public static final String CUSTOM_SERVICE = "custom";
-```
-
-## 6. SELinux 策略(必加,否则 system_server 起不来)
-
-**`system/sepolicy/service.te`**
-
-```te
-type custom_service, app_api_service, system_api_service, system_server_service;
-```
-
-**`system/sepolicy/service_contexts`**(末尾追加一行)
-
-```
-custom                            u:object_r:custom_service:s0
-```
-
-> 这一步很多人漏,**编译后会失败**:`avc: denied { find } ... service=custom`。
-
-## 7. 客户端调用(普通 app 端)
-
-```java
-import android.custom.MyCustomManager;
-
-MyCustomManager mgr = (MyCustomManager)
-    getSystemService("custom");          // Context.CUSTOM_SERVICE
+MyCustomManager mgr = (MyCustomManager) getSystemService(Context.MY_CUSTOM_SERVICE);
 mgr.setValue("hello", "world");
 String v = mgr.getValue("hello");
 ```
 
-或在 `adb shell` 上测:
-
 ```bash
-adb shell service call custom 1 s16 "key" s16 "value"
-# 1 是 setValue 的 transaction code(从 .aidl 自动生成,详见 out 目录的 aidl 文件)
-adb shell service call custom 2 s16 "key"
-# 2 是 getValue
+adb shell service check custom          # Service custom: found
+adb shell service list | grep custom
+adb shell dumpsys -l | grep custom
+adb shell service call custom 1 s16 "key" s16 "value"   # 1 = setValue
+adb shell service call custom 2 s16 "key"                # 2 = getValue
+adb logcat | grep -i avc                                 # 排查 SELinux
 ```
 
-## 8. (可选)添加 native 桩
+## 8.（可选）native / JNI 桩
 
-如果服务逻辑要落到 native,加 JNI:
+若业务逻辑要下沉 native，**走 JNI，不是 HIDL**：
 
 **`frameworks/base/core/jni/android_custom_NativeBridge.cpp`**
 
@@ -293,7 +244,7 @@ adb shell service call custom 2 s16 "key"
 #include <jni.h>
 #include <android-base/logging.h>
 
-static void nativeInit(JNIEnv* env, jobject /* this */) {
+static void nativeInit(JNIEnv* env, jobject) {
     LOG(INFO) << "MyCustom native init";
 }
 
@@ -301,82 +252,58 @@ static const JNINativeMethod kMethods[] = {
     { "nativeInit", "()V", (void*)nativeInit },
 };
 
-extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
+extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     JNIEnv* env;
-    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
-        return -1;
-    }
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return -1;
     jclass cls = env->FindClass("android/custom/NativeBridge");
-    if (cls == nullptr) return -1;
-    if (env->RegisterNatives(cls, kMethods, sizeof(kMethods)/sizeof(kMethods[0])) < 0) {
-        return -1;
-    }
+    if (!cls) return -1;
+    if (env->RegisterNatives(cls, kMethods,
+            sizeof(kMethods) / sizeof(kMethods[0])) < 0) return -1;
     return JNI_VERSION_1_6;
 }
 ```
 
-在 `frameworks/base/core/jni/Android.bp` 中加入该 cpp,并在 `frameworks/base/core/jni/firstboot/native_loader.cpp` 注册 JNI_OnLoad。
+把 cpp 加入 `frameworks/base/core/jni/Android.bp`，并在 `firstboot/native_loader.cpp` 注册 `JNI_OnLoad`。若确实需要跨进程 HAL，改用路线 B（AIDL HAL），不要在本服务里混 HIDL。
 
-## 9. 集成到 product
-
-**`build/target/product/aosp_x86_64.mk`**(默认 x86-64 product)
-
-```makefile
-PRODUCT_PACKAGES += \
-    MySampleApp
-# 框架系统服务不需要 PRODUCT_PACKAGES(它在 frameworks/base 编译),
-# 但 sepolicy 必须随 system 一起发布,会自动带上。
-```
-
-## 10. 编译 + 验证
+## 9. 编译
 
 ```bash
 source build/envsetup.sh
 lunch aosp_x86_64-eng
 
-# 单模块编译
-make framework services -j$(nproc)
-make sepolicy -j$(nproc)
-
-# 整编
+make framework services -j$(nproc)     # AIDL + framework + services.jar
+make sepolicy -j$(nproc)              # SELinux 策略
+make update-api                       # 新增 Context 常量 / 公开 Manager，必须更新
 make -j$(nproc)
-
-# 启动模拟器
-emulator
-
-# 验证服务是否注册
-adb shell service check custom                  # 期望输出:Service custom: found
-adb shell service list | grep custom
-
-# 看 SELinux 上下文
-adb shell ls -lZ /system/bin/servicemanager     # 验证 service_contexts 是否生效
-
-# 单元调用
-adb shell service call custom 1 s16 "name" s16 "Alice"
-adb shell service call custom 2 s16 "name"
 ```
 
-## 11. 关键点小结
+`make update-api` 不可省：新增了 `Context` 常量与公开类，否则 `checkapi` 失败。
+
+## 10. 关键点小结
 
 | 步骤 | 关键文件 | 作用 |
 |---|---|---|
-| AIDL 定义 | `core/java/android/custom/IMyCustomService.aidl` | 自动生成 binder proxy/stub |
-| Stub 实现 | `core/java/android/server/custom/MyCustomService.java` | 继承 `Stub`,业务逻辑 |
-| 注册到 system_server | `services/.../SystemServer.java` 的 `startOtherServices()` | 服务运行在 system_server 进程 |
-| SELinux | `sepolicy/service.te` + `service_contexts` | 让服务可被 binder 找到 |
-| 客户端 API | `core/java/android/custom/MyCustomManager.java` | 包装 binder,屏蔽 IPC 细节 |
-| 字符串常量 | `Context.CUSTOM_SERVICE` | 应用层 `getSystemService` key |
-| 整编验证 | `service list / service call` | 跑通端到端 |
+| AIDL 定义 | `core/java/android/custom/IMyCustomService.aidl` | 自动生成 Binder Proxy/Stub |
+| Stub 实现 | `services/core/java/com/android/server/custom/MyCustomService.java` | 继承 Stub，业务逻辑 |
+| 注册 | `SystemServer.java` 的 `startOtherServices()` | 服务运行在 system_server 进程 |
+| 客户端入口 | `Context.java` + `SystemServiceRegistry.java` | `getSystemService()` 获取 Manager |
+| SELinux | `private/service_contexts` + `public/service.te` | 服务注册与查询授权 |
+| API 更新 | `make update-api` | 同步 `api/current.txt` |
+| 验证 | `service list` / `service call` / `avc` 日志 | 端到端跑通 |
 
-## 12. 易踩的坑
+## 11. 易踩的坑
 
-1. **忘了 `aidl` 加进 `framework-aidl` 文件组** → `IMyCustomService` 找不到。
-2. **忘了 `service_contexts` 加一行** → `getService("custom")` 返回 null。
-3. **在 Android 12+ 用 `ServiceManager.addService` 直接加 string** → 仍可用,但推荐走 `SystemServiceRegistry`。
-4. **`@hide` 没加** → SDK 编译会让普通 app 看到不该看到的 API。
-5. **名字冲突** → `custom` 太普通,改 `vendor_custom` / `mycompany_custom` 更稳。
-6. **AIDL `in/out/inout` 关键字漏了** → 跨进程传引用类型会失败。
+1. **Stub 放错 jar**：放 `core/java/android/server/` 会进 framework.jar（bootclasspath），拿不到 services 层依赖；必须在 `services/core/java/com/android/server/`。
+2. **smali 与源码混用**：源码能编就不要碰 smali，两者并存时生效的是编译产物，smali 是死文件。
+3. **以为要改 Android.bp**：`aidl.export_include_dirs` 与 `services.core-sources` 的 glob 已覆盖，无需改（AOSP15 实测）。
+4. **SystemServiceRegistry 签名错**：`createService(ContextImpl ctx)`，不是 `createService(int impl)`；注册 Manager 类而非 AIDL 接口类。
+5. **SELinux 路径错**：Android 8+ 是 `private/service_contexts` + `public/service.te`，不是扁平的 `system/sepolicy/service.te`。
+6. **漏 `make update-api`**：`checkapi` 失败。
+7. **`@hide` 处理**：内部接口加 `/** {@hide} */`，避免误暴露到 SDK。
+8. **服务名冲突**：`custom` 太通用，量产建议 `vendor_custom` / `mycompany_custom`。
+9. **AIDL 方向符**：跨进程传引用类型时 `in/out/inout` 必须显式声明。
 
 ---
 
-**要落盘吗?** 你工作区目前还没有"系统服务"这一类笔记。我可以**新建** `c:\D\otherproject\obsidian\assest\app源码\addSystemService.md` 把上面这份实例写进去,并加 Obsidian 友好的标签。要的话告诉我"**写入 addSystemService.md**",我切到 craft 模式写文件。
+> 相关整合笔记：`01_AndroidFramework/08_源码与实战/framework实战/AOSP新增系统服务完整方案.md`。
+> 目录方案审查（含真实源码行号）：工作区 `AOSP添加系统服务_目录方案审查.md`。

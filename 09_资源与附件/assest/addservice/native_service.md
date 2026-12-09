@@ -1,67 +1,6 @@
-The user is asking about adding a native service in the Linux kernel context. This is different from the Android framework native service we discussed before. In the Linux kernel, a "native service" typically means:
+这是与 Android Framework 不同层面的话题——在 **Linux Kernel** 层添加 native 服务。本笔记面向 **Android 14 / Kernel 6.1 / GKI 2.0** 场景，给出可加载模块与字符设备的完整骨架。
 
-1. A kernel module (loadable kernel module, .ko)
-2. A kernel thread (kthread)
-3. A character device driver that exposes ioctl/read/write interfaces to userspace
-
-Let me think about what the user likely wants. They said "linux kernel 添加 native 服务" - this could mean:
-
-1. Adding a kernel module that provides a service
-2. Adding a kernel thread
-3. Adding a misc/char device driver
-
-Since the existing document is about Android framework services, and the user is now asking about Linux kernel level services, this is a different topic. Let me provide comprehensive guidance on adding native services at the Linux kernel level.
-
-Key topics to cover:
-1. Kernel module (loadable kernel module)
-2. Kernel thread (kthread)
-3. Character device driver (for userspace interaction)
-4. Proc/sysfs interface
-5. Netlink socket for kernel-userspace communication
-6. Build system integration (Kconfig, Makefile)
-
-Let me write this out as a comprehensive guide that could be added to the existing document or as a standalone section.
-
-Actually, looking at the context more carefully, the user has been working on an Obsidian note about Android framework services. They now want to add content about Linux kernel native services. This is a distinct topic from the Android framework services.
-
-Let me provide the content directly since the diff tool has been having issues. I'll present it as a new section or a standalone guide.
-
-Let me think about the structure:
-
-## Linux Kernel 添加 Native 服务
-
-### 1. 概述
-- Kernel module vs built-in
-- When to use kernel-level service
-
-### 2. 内核模块开发
-- Hello World kernel module
-- Kconfig + Makefile integration
-- Module parameters
-
-### 3. 内核线程 (kthread)
-- Creating kernel threads
-- Thread lifecycle
-
-### 4. 字符设备驱动
-- Registering char device
-- file_operations
-- ioctl interface
-
-### 5. Proc/sysfs 接口
-- /proc interface
-- /sys (sysfs) interface
-
-### 6. Netlink 通信
-- Kernel-side netlink
-- Userspace client
-
-### 7. 与 Android 的集成
-- Init RC 启动 userspace 守护进程
-- 与 binder 的关系
-
-Let me write this up concisely but comprehensively.
-这是一个与 Android Framework 不同层面的话题——在 **Linux Kernel** 层添加 native 服务。下面是完整指南，你可以将其添加到现有文档或作为独立笔记。
+> **GKI 2.0 约束**：内核核心部分不可加载第三方模块，自定义功能应做成 **可加载模块（.ko）**，放在 `vendor_dlkm` / `system_dlkm` 分区并设置正确的 SELinux 标签；不要修改 GKI 核心源码树后编进 boot。所谓"native 服务"在内核层就是**字符设备 / netlink 接口 + 用户态 daemon**。
 
 ---
 
@@ -255,10 +194,15 @@ static void __exit my_service_exit(void)
 #include <linux/fs.h>
 #include <linux/uaccess.h>
 #include <linux/slab.h>
+#include <linux/ioctl.h>   /* _IO 宏 */
 
 #define MY_SERVICE_MINOR  0
 #define MY_SERVICE_COUNT  1
 #define MY_SERVICE_NAME   "my_service"
+
+/* 用 _IO 宏而非裸魔法数字：携带方向/大小信息，避免与内核保留 cmd 冲突 */
+#define MY_SERVICE_CMD_SET  _IO('M', 1)
+#define MY_SERVICE_CMD_GET  _IO('M', 2)
 
 struct my_service_dev {
     struct cdev cdev;
@@ -272,10 +216,10 @@ static long my_service_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 {
     pr_info("my_service: ioctl cmd=%u\n", cmd);
     switch (cmd) {
-    case 0x01:
+    case MY_SERVICE_CMD_SET:
         pr_info("my_service: CMD_SET received\n");
         break;
-    case 0x02:
+    case MY_SERVICE_CMD_GET:
         pr_info("my_service: CMD_GET received\n");
         break;
     default:
@@ -353,6 +297,10 @@ void my_service_dev_exit(void)
 #include <unistd.h>
 #include <sys/ioctl.h>
 
+/* 必须与内核侧定义一致 */
+#define MY_SERVICE_CMD_SET  _IO('M', 1)
+#define MY_SERVICE_CMD_GET  _IO('M', 2)
+
 int main() {
     int fd = open("/dev/my_service", O_RDWR);
     if (fd < 0) {
@@ -360,8 +308,8 @@ int main() {
         return 1;
     }
 
-    ioctl(fd, 0x01, 0);   /* CMD_SET */
-    ioctl(fd, 0x02, 0);   /* CMD_GET */
+    ioctl(fd, MY_SERVICE_CMD_SET, 0);
+    ioctl(fd, MY_SERVICE_CMD_GET, 0);
 
     close(fd);
     return 0;
@@ -377,7 +325,7 @@ int main() {
 #include <net/sock.h>
 #include <linux/skbuff.h>
 
-#define NETLINK_MY_SERVICE  31
+#define NETLINK_MY_SERVICE  31   /* 用户自定义协议号；见文末坑 #4 */
 
 static struct sock *nl_sock;
 
@@ -386,8 +334,8 @@ static void my_service_nl_recv(struct sk_buff *skb)
     struct nlmsghdr *nlh;
     int pid;
     struct sk_buff *skb_out;
-    char *msg = "ACK from kernel";
-    int msg_size = strlen(msg);
+    const char *msg = "ACK from kernel";
+    size_t msg_size = strlen(msg);
 
     nlh = (struct nlmsghdr *)skb->data;
     pid = nlh->nlmsg_pid;
@@ -591,10 +539,11 @@ rmmod my_service
 1. **`MODULE_LICENSE` 没写或写错** → 内核 tainted，无法使用 GPL-only 符号（如 `kthread_create`）。
 2. **内核线程没检查 `kthread_should_stop()`** → `rmmod` 时死锁。
 3. **字符设备 `copy_to_user` / `copy_from_user` 用错** → 内核空间直接访问用户指针会 OOPS。
-4. **Netlink 协议号冲突** → 自定义协议号选 31 以下可能冲突，建议用 `NETLINK_USERSOCK` 或注册动态号。
+4. **Netlink 协议号冲突** → 内核已占用 `NETLINK_ROUTE(0)` ~ `NETLINK_KOBJECT_UEVENT(15)` 等固定号，`31` 在部分内核也被占用（如 `NETLINK_MYSPACE` 等）。安全做法是查 `include/uapi/linux/netlink.h` 的 `NETLINK_MAX`，用大于最大保留号的值，或改用 genetlink 动态族注册；上线前用 `cat /proc/net/netlink` 核对。
 5. **忘了 `class_create` / `device_create`** → `/dev/` 下不会自动出现设备节点，需手动 `mknod`。
 6. **内核模块编译依赖当前运行的内核头文件** → 交叉编译时需指定 `KDIR`。
 
 ---
 
-以上是 Linux Kernel 层添加 native 服务的完整指南。如果你希望我将此内容写入文件，请告诉我目标路径。
+> 以上为 Linux Kernel 层添加 native 服务（内核模块 + 内核线程 + 字符设备 + Netlink）的完整指南。
+> 参考：Linux 内核源码 `Documentation/driver-api/`、`Documentation/core-api/`。
