@@ -71,3 +71,88 @@ BBQ 相当于在客户端进程里放了一个**适配器**：对外暴露 `IGra
 ---
 
 需要继续拆哪一块？可选：① `syncNextTransaction` 与 WMShell 同步事务的完整调用链；② 背压（backpressure）与 `maxDequeuedBufferCount` 的帧率影响；③ 与旧 `GLConsumer` 架构的逐项对比。
+
+
+
+
+
+---
+
+
+
+
+
+这次要给出两者**如何合作**的完整调用链。我先核对 BBQ 内部 producer 的 `queueBuffer` 包装实现——这是链条的起点。
+找到关键适配类 `BBQBufferQueueProducer` 和自定义 `createBufferQueue`。读取它们，确认 App 侧 `queueBuffer` 如何进入 BBQ。
+现在链条证据齐全。给出 BufferQueue 与 BBQ 合作的完整调用链。
+
+**结论先行**：BufferQueue 与 BLASTBufferQueue 是**嵌套合作**关系——BBQ 内部完整创建了一套 BufferQueue（`core + producer + consumer`），BufferQueue 负责"buffer 状态机 + fence"这段标准流程，BBQ 负责在 BufferQueue 的消费者回调点（`onFrameAvailable`）**劫持 buffer 并翻译成 SurfaceFlinger 事务**。两者不是并列，而是"BBQ 包着 BufferQueue"。
+
+## 完整调用链（App 一帧的旅程）
+
+```
+【1】初始化：BBQ 内部造出一套 BufferQueue
+BLASTBufferQueue::initialize() [BLASTBufferQueue.cpp:228]
+  └─ createBufferQueue() [:1329]
+       ├─ open BufferReleaseChannel                  [:1334-1336]  背压通道
+       ├─ sp<BBQBufferQueueCore>::make()              [:1338]  ← 改造过的 Core
+       ├─ sp<BBQBufferQueueProducer>::make()          [:1341]  ← 改造过的 Producer
+       └─ sp<BufferQueueConsumer>::make()             [:1346]  ← 标准 Consumer
+            └─ setAllowExtraAcquire(true)             [:1347]
+  └─ BLASTBufferItemConsumer(..., listener=this)      [:231-235]  ← BBQ 自消费
+       └─ setFrameAvailableListener(BBQ)              [:243]  回调接回自己
+```
+
+```
+【2】生产端：RenderThread 画一帧（走的是 BBQ 改造过的 Producer）
+Surface.queueBuffer()  →  IGraphicBufferProducer
+  └─ BBQBufferQueueProducer::queueBuffer()           [继承 BufferQueueProducer]
+       ├─ 标准 BufferQueue 状态机: FREE→DEQUEUED→QUEUED
+       │    （BufferQueueCore / BufferQueueProducer 原生逻辑）
+       └─ listener 回调被改成 AsyncProducerListener   [:1242] 避免死锁
+  └─ dequeueBuffer 无可用槽时 → waitForBufferRelease():1279
+       └─ BufferReleaseReader::readBlocking()        [:1294]  ← 背压：阻塞渲染线程
+            └─ releaseBufferCallback()               [:1308] 回收已 latch 的 buffer
+```
+
+```
+【3】消费端：buffer 到达，BBQ 劫持（合作的核心接缝）
+BufferQueueProducer::queueBuffer() 通知 frame available
+  └─ BLASTBufferItemConsumer::onFrameAvailable()
+       └─ BLASTBufferQueue::onFrameAvailable()        [:794]  ← 跳回 BBQ
+            └─ acquireNextBufferLocked()              [:590]
+                 ├─ BufferQueueConsumer::acquireBuffer()[:623]  QUEUED→ACQUIRED
+                 │    （这里用的就是第 1 步造的 BufferQueue consumer）
+                 ├─ Transaction::setBuffer()          [:690]  buffer+fence 进事务
+                 ├─ setDataspace/crop/transform...    [:692-710]
+                 ├─ mergePendingTransactions()        [:746,1075]  合入窗口事务
+                 └─ Transaction.apply(oneWay)         [:749]  → SurfaceFlinger
+```
+
+```
+【4】SurfaceFlinger 侧
+  └─ latch buffer → 合成 → 显示
+  └─ release fence 信号 → BufferReleaseChannel
+       └─ 回到【2】的 waitForBufferRelease，槽位释放，ACQUIRED→FREE
+```
+
+## 合作的本质分工
+
+| 环节                          | 谁负责                                        | 源码依据                                                   |
+| ----------------------------- | --------------------------------------------- | ---------------------------------------------------------- |
+| buffer 槽位分配 / 状态机      | **BufferQueue**（Core+Producer+Consumer）     | `:1338,1341,1346` 三件套照常创建                           |
+| fence 同步（acquire/release） | **BufferQueue**                               | `BufferItem.mFence` → dup 进事务（`:677-678`）             |
+| 消费者在哪                    | **BBQ 决定**——放在 App 本地（旧路径在 SF 侧） | `:231-235`                                                 |
+| buffer → 事务翻译             | **BBQ**                                       | `onFrameAvailable():794` + `acquireNextBufferLocked():590` |
+| geometry 合并                 | **BBQ**                                       | `mergePendingTransactions():1075`                          |
+| 背压阻塞                      | **BBQ** 扩展 Producer                         | `waitForBufferRelease():1279` + ReleaseChannel             |
+
+## 关键改造点（BBQ 对 BufferQueue 做了什么手脚）
+
+1. **换 Core**：`BBQBufferQueueCore`（`:1338`）而非标准 Core，接入 `BufferReleaseReader` 实现背压。
+2. **换 Producer**：`BBQBufferQueueProducer`（`:1341`）继承标准 Producer，只覆写 `connect`（异步 listener，`:1236`）、`query`（`:1271`）、`waitForBufferRelease`（`:1279`），其余 `queueBuffer`/`dequeueBuffer` **完全复用父类**——这就是"状态机不变"。
+3. **Consumer 留在本地**：`BLASTBufferItemConsumer` 消费后不送给 SF，而是回调 BBQ 转成事务。
+
+一句话记忆：**BufferQueue 管"buffer 怎么流转"，BBQ 管"流转到终点后怎么变成一次屏幕提交"**；接缝就在 `onFrameAvailable()` 这一行回调。
+
+要不要我把 `onFrameAvailable()`（`:794-890`）逐行展开，看它如何处理 sync transaction 与连续 acquire 的分支？
